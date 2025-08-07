@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -9,7 +10,6 @@ import (
 	"net/http"
 	"os"
 	"strings"
-	"sync"
 
 	"github.com/dlclark/regexp2"
 )
@@ -18,8 +18,8 @@ const DB_PATH = "./repos.db"
 const GITHUB_URL = "https://api.github.com"
 
 type Maestro struct {
-	mu sync.Mutex
-	db *sql.DB
+	db   *sql.DB
+	pool chan Repository
 }
 
 func (m *Maestro) CreateDB() {
@@ -135,15 +135,16 @@ func (m *Maestro) Start() {
 		row.Close()
 
 		if name == "" {
-
+			m.pool <- repo
 		}
+		break
 	}
-
+	<-m.pool
 }
 
 func NewMaestro() *Maestro {
 
-	m := Maestro{mu: sync.Mutex{}}
+	m := Maestro{pool: make(chan Repository)}
 
 	m.CreateDB()
 	sql, err := sql.Open("sqlite3", DB_PATH)
@@ -154,5 +155,55 @@ func NewMaestro() *Maestro {
 	m.db = sql
 	m.CreateTables()
 
+	for range 10 {
+		go Job(m.pool)
+	}
+
 	return &m
+}
+
+func Job(ch chan Repository) {
+	// handle ENOT
+	GITEA_TOKEN := os.Getenv("GITEA_TOKEN")
+	GITEA_PASS := os.Getenv("GITEA_PASS")
+	GITEA_USER := os.Getenv("GITEA_USER")
+	GITEA_URL := os.Getenv("GITEA_URL")
+	GITHUB_TOKEN := os.Getenv("GITHUB_TOKEN")
+
+	url := fmt.Sprintf("%s/api/v1/repos/migrate?token=%s", GITEA_URL, GITEA_TOKEN)
+
+	for repo := range ch {
+		body := GiteaBody{
+			Pass:    GITEA_PASS,
+			Token:   GITHUB_TOKEN,
+			User:    GITEA_USER,
+			Addr:    repo.URL,
+			Desc:    repo.Description,
+			Mirror:  true,
+			Name:    repo.Name,
+			Private: repo.Private,
+			Service: "github",
+			Owner:   GITEA_USER,
+		}
+		fmt.Println("- [!] Migrating: ", repo.Name)
+
+		payloadBuf := bytes.Buffer{}
+		json.NewEncoder(&payloadBuf).Encode(body)
+
+		res, err := http.Post(url, "application/json", &payloadBuf)
+
+		if err != nil {
+			fmt.Println("- [*] Error on POST", err)
+			res.Body.Close()
+			continue
+		}
+
+		if res.StatusCode == http.StatusOK {
+			fmt.Println("- [!] Migration:", repo.Name, "Sucessfull")
+		} else {
+			fmt.Println("- [!] Migration:", repo.Name, "Failed")
+		}
+
+		res.Body.Close()
+	}
 }

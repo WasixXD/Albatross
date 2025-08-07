@@ -2,3 +2,5 @@ token.txt
 
 repos.db
 curl
+
+*.sh
