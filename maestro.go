@@ -64,10 +64,10 @@ func (m *Maestro) GetRemoteRepos(url string) []Repository {
 	pageRemaining := true
 	repos := []Repository{}
 
-	token := os.Getenv("GITHUB_TOKEN")
+	token := os.Getenv("GIT_TOKEN")
 
 	if len(token) <= 0 {
-		log.Fatal("- [*] GITHUB_TOKEN NOT FOUND")
+		log.Fatal("- [*] GIT_TOKEN NOT FOUND")
 	}
 
 	for pageRemaining {
@@ -195,14 +195,14 @@ func Job(ch chan Repository, insert chan Repository) {
 	GITEA_PASS := os.Getenv("GITEA_PASS")
 	GITEA_USER := os.Getenv("GITEA_USER")
 	GITEA_URL := os.Getenv("GITEA_URL")
-	GITHUB_TOKEN := os.Getenv("GITHUB_TOKEN")
+	GIT_TOKEN := os.Getenv("GIT_TOKEN")
 
 	url := fmt.Sprintf("%s/api/v1/repos/migrate?token=%s", GITEA_URL, GITEA_TOKEN)
 
 	for repo := range ch {
 		body := GiteaBody{
 			Pass:    GITEA_PASS,
-			Token:   GITHUB_TOKEN,
+			Token:   GIT_TOKEN,
 			User:    GITEA_USER,
 			Addr:    repo.URL,
 			Desc:    repo.Description,
