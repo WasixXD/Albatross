@@ -1,0 +1,140 @@
+package main
+
+import (
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"os"
+	"strings"
+	"sync"
+
+	"github.com/dlclark/regexp2"
+)
+
+const DB_PATH = "./repos.db"
+const GITHUB_URL = "https://api.github.com"
+
+type Maestro struct {
+	mu sync.Mutex
+	db *sql.DB
+}
+
+func (m *Maestro) CreateDB() {
+
+	if _, err := os.Stat(DB_PATH); os.IsNotExist(err) {
+		fmt.Printf("- [!] FILE %s DO NOT EXISTS\n", DB_PATH)
+
+		_, err := os.Create(DB_PATH)
+		if err != nil {
+			log.Fatal(err)
+		}
+	}
+}
+
+func (m *Maestro) CreateTables() {
+	_, err := m.db.Query("SELECT * FROM repos")
+
+	if err != nil {
+		fmt.Println("- [!] TABLE repos DO NOT EXIST")
+
+		tx, _ := m.db.Begin()
+		tx.Exec(`
+			CREATE TABLE repos (
+				name string,
+				created_at timestamp,
+				updated_at timestamp,
+				path string
+			);
+		`)
+
+		tx.Commit()
+		fmt.Println("- [!] TABLE repos CREATED")
+	}
+}
+
+func (m *Maestro) GetRemoteRepos(url string) []Repository {
+
+	nextPattern := regexp2.MustCompile(`(?<=<)([\S]*)(?=>; rel="next")`, regexp2.DefaultUnmarshalOptions)
+	pageRemaining := true
+	repos := []Repository{}
+
+	token := os.Getenv("GITHUB_TOKEN")
+
+	if len(token) <= 0 {
+		log.Fatal("- [*] GITHUB_TOKEN NOT FOUND")
+	}
+
+	for pageRemaining {
+
+		req, err := http.NewRequest("GET", url, nil)
+		if err != nil {
+			log.Println(err)
+		}
+
+		bearer := fmt.Sprintf("Bearer %s", token)
+
+		req.Header.Set("Accept", "application/vnd.github+json")
+		req.Header.Set("Authorization", bearer)
+		req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+
+		client := http.Client{}
+
+		res, err := client.Do(req)
+
+		if err != nil {
+			log.Println(err)
+		}
+
+		var result []Repository
+		buf, err := io.ReadAll(res.Body)
+
+		if err != nil {
+			fmt.Println("- [*] ERROR: reading the body", err)
+			return []Repository{}
+		}
+
+		json.Unmarshal(buf, &result)
+		repos = append(repos, result...)
+
+		link := res.Header.Get("Link")
+
+		res.Body.Close()
+
+		pageRemaining = link != "" && strings.Contains(link, "rel=\"next\"")
+
+		if pageRemaining {
+			some, _ := nextPattern.FindStringMatch(link)
+			url = some.String()
+		}
+
+	}
+
+	return repos
+}
+
+func (m *Maestro) Start() {
+
+	url := fmt.Sprintf("%s/user/repos?visibility=all&per_page=100", GITHUB_URL)
+	repos := m.GetRemoteRepos(url)
+
+	fmt.Println(len(repos))
+}
+
+func NewMaestro() *Maestro {
+
+	m := Maestro{mu: sync.Mutex{}}
+
+	m.CreateDB()
+	sql, err := sql.Open("sqlite3", DB_PATH)
+
+	if err != nil {
+		log.Fatal(err)
+	}
+	m.db = sql
+	m.CreateTables()
+
+	return &m
+}
