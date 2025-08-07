@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 
 	"github.com/dlclark/regexp2"
 )
@@ -18,8 +19,10 @@ const DB_PATH = "./repos.db"
 const GITHUB_URL = "https://api.github.com"
 
 type Maestro struct {
-	db   *sql.DB
-	pool chan Repository
+	db     *sql.DB
+	pool   chan Repository
+	sucess chan Repository
+	mu     sync.Mutex
 }
 
 func (m *Maestro) CreateDB() {
@@ -121,7 +124,10 @@ func (m *Maestro) Start() {
 
 	// this is fast because in most cases n is small
 	for _, repo := range repos {
+		m.mu.Lock()
 		row, err := m.db.Query("SELECT name FROM repos WHERE name = ?", repo.Name)
+		m.mu.Unlock()
+
 		if err != nil {
 			fmt.Println("ERRO", err)
 			break
@@ -137,14 +143,33 @@ func (m *Maestro) Start() {
 		if name == "" {
 			m.pool <- repo
 		}
-		break
 	}
 	<-m.pool
 }
 
+func (m *Maestro) Insert() {
+	for repo := range m.sucess {
+
+		m.mu.Lock()
+		_, err := m.db.Exec(`
+			INSERT INTO repos(name, created_at, updated_at, path) 
+			VALUES (?, DATETIME("now"), DATETIME("now"), ?)
+		`, repo.Name, repo.URL)
+		m.mu.Unlock()
+
+		if err != nil {
+			fmt.Println("- [*] ERROR: inserting", err)
+			continue
+		}
+		fmt.Println("- [!] Inserted into the db: ", repo.Name)
+
+	}
+
+}
+
 func NewMaestro() *Maestro {
 
-	m := Maestro{pool: make(chan Repository)}
+	m := Maestro{pool: make(chan Repository), sucess: make(chan Repository), mu: sync.Mutex{}}
 
 	m.CreateDB()
 	sql, err := sql.Open("sqlite3", DB_PATH)
@@ -156,13 +181,15 @@ func NewMaestro() *Maestro {
 	m.CreateTables()
 
 	for range 10 {
-		go Job(m.pool)
+		go Job(m.pool, m.sucess)
 	}
+
+	go m.Insert()
 
 	return &m
 }
 
-func Job(ch chan Repository) {
+func Job(ch chan Repository, insert chan Repository) {
 	// handle ENOT
 	GITEA_TOKEN := os.Getenv("GITEA_TOKEN")
 	GITEA_PASS := os.Getenv("GITEA_PASS")
@@ -198,10 +225,13 @@ func Job(ch chan Repository) {
 			continue
 		}
 
-		if res.StatusCode == http.StatusOK {
+		if res.StatusCode == http.StatusCreated {
 			fmt.Println("- [!] Migration:", repo.Name, "Sucessfull")
-		} else {
-			fmt.Println("- [!] Migration:", repo.Name, "Failed")
+			insert <- repo
+			// Already created
+		} else if res.StatusCode == http.StatusConflict {
+			fmt.Println("- [!] Migration:", repo.Name, "Failed", res.StatusCode)
+			insert <- repo
 		}
 
 		res.Body.Close()
