@@ -109,7 +109,6 @@ func (m *Maestro) GetRemoteRepos(url string) []Repository {
 			some, _ := nextPattern.FindStringMatch(link)
 			url = some.String()
 		}
-
 	}
 
 	return repos
@@ -120,7 +119,26 @@ func (m *Maestro) Start() {
 	url := fmt.Sprintf("%s/user/repos?visibility=all&per_page=100", GITHUB_URL)
 	repos := m.GetRemoteRepos(url)
 
-	fmt.Println(len(repos))
+	// this is fast because in most cases n is small
+	for _, repo := range repos {
+		row, err := m.db.Query("SELECT name FROM repos WHERE name = ?", repo.Name)
+		if err != nil {
+			fmt.Println("ERRO", err)
+			break
+		}
+
+		var name string
+
+		row.Next()
+		row.Scan(&name)
+		row.Columns()
+		row.Close()
+
+		if name == "" {
+
+		}
+	}
+
 }
 
 func NewMaestro() *Maestro {
